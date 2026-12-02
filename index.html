@@ -612,6 +612,10 @@ button.danger{background:var(--warn);border-color:var(--warn);color:#fff}
 .spBtn{padding:7px 12px;font-size:13px;flex:none}
 .sdCoat{display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--line);padding-top:12px}
 .sdCoat button{align-self:flex-start}
+.hrQuick{flex:none;padding-left:14px;padding-right:14px}
+.hrQuick span{font-size:14px}
+.field{display:flex;flex-direction:column;gap:4px;font-size:14px}
+.field input{font:inherit;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg);width:100%;box-sizing:border-box}
 /* Neue Ordnung */
 :root{--navH:64px}
 .app{padding-bottom:calc(var(--navH) + 10px + env(safe-area-inset-bottom,0px))}
@@ -672,6 +676,7 @@ button.danger{background:var(--warn);border-color:var(--warn);color:#fff}
   <div class="actions">
     <button class="primary" id="connectBtn" type="button">Verbinden</button>
     <button id="resetBtn" type="button">Beenden</button>
+    <button id="hrQuick" type="button" class="hrQuick" hidden aria-label="Pulsuhr verbinden">❤️ <span>Puls</span></button>
   </div>
 </div>
 
@@ -789,6 +794,10 @@ button.danger{background:var(--warn);border-color:var(--warn);color:#fff}
         <span class="note left" id="hrStatus" style="align-self:center">Nicht verbunden</span>
       </div>
       <p class="note left">Garmin-Uhr (z. B. Forerunner 245): Auf der Uhr zuerst die Aktivität „Virtual Run“ starten, nur dann sendet sie den Puls per Bluetooth. Ein Bluetooth-Brustgurt funktioniert direkt.</p>
+      <label class="toggle" for="hrAutoOn"><input type="checkbox" id="hrAutoOn"><span>Pulsuhr automatisch verbinden</span></label>
+      <p class="note left" id="hrAutoNote"></p>
+      <label class="toggle" for="hrDevOn"><input type="checkbox" id="hrDevOn"><span>Puls vom Rudergerät übernehmen</span></label>
+      <p class="note left" id="hrDevNote"></p>
     </section>
 
     <section data-tab="game" hidden>
@@ -1221,7 +1230,7 @@ function onPacket(d){
     s.wattLive = w;
   }
   if (d.avgWatt != null && d.avgWatt > 0) s.devAvgWatt = d.avgWatt;
-  if (d.hr) s.hr = d.hr;
+  if (d.hr && hrCfg.dev) s.hr = d.hr;
   updateSpeed(t);
 }
 
@@ -1843,7 +1852,7 @@ function onRowerData(e){
 // Jeder Bluetooth-Schritt bekommt eine Frist. Ohne sie bleibt die App für immer bei „Verbinde …“ hängen,
 // wenn das Gerät nicht antwortet (z. B. weil schon eine Uhr oder eine andere App damit verbunden ist).
 let gattStep = '';
-const APP_VERSION = '23.11.2026 i';
+const APP_VERSION = '02.12.2026';
 // Verbindungsablauf wird immer mitgeschrieben (auch ohne eingeschaltetes Protokoll), damit man sieht, wo es hängt
 const connLog = [];
 function connNote(text){
@@ -2120,7 +2129,9 @@ function kcalPerHour(watt){
 }
 
 // ---------- Pulsmesser (Uhr oder Brustgurt, Bluetooth-Standard "Heart Rate") ----------
-let hrDevice = null, hrWanted = false, hrVal = null, hrT = 0;
+let hrDevice = null, hrWanted = false, hrVal = null, hrT = 0, hrPaused = false, hrBusy = false;
+// Das Rudergerät koppelt sich selbst mit Pulsuhren in der Nähe und schickt deren Puls mit. Das lässt sich hier abschalten.
+var hrCfg = {dev: true, auto: true, id: null, name: null};                                 // gespeicherter Wert wird weiter unten geladen
 function currentHr(){
   if (hrVal && now() - hrT < 5000) return hrVal;          // Pulsmesser hat Vorrang
   return s.hr || null;                                    // sonst Wert vom Rudergerät, falls es einen sendet
@@ -2143,6 +2154,8 @@ async function hrConnect(){
   if (hrWanted){                                          // Knopf zeigt "trennen"
     hrWanted = false; try{ hrDevice.gatt.disconnect(); }catch(_){}
     hrVal = null; $('hrBtn').textContent = 'Pulsmesser verbinden'; $('hrStatus').textContent = 'Nicht verbunden';
+    hrPaused = true;                                       // bewusst getrennt: bis zum nächsten Start nicht automatisch neu verbinden
+    if (typeof hrUi === 'function') hrUi();
     return;
   }
   if (!navigator.bluetooth){ $('hrStatus').textContent = 'Dieser Browser kann kein Bluetooth.'; return; }
@@ -2154,6 +2167,9 @@ async function hrConnect(){
     $('hrStatus').textContent = 'Verbinde …';
     await hrOpen();
     hrWanted = true;
+    hrCfg.id = d.id; hrCfg.name = d.name || null; store('ruderHrCfg', hrCfg);
+    try{ connNote('Pulsuhr verbunden: ' + (d.name || 'ohne Namen')); }catch(_){}
+    if (typeof hrUi === 'function') hrUi();
     $('hrBtn').textContent = 'Pulsmesser trennen';
     $('hrStatus').textContent = (hrDevice.name || 'Pulsmesser') + ': warte auf Puls …';
   }catch(e){
@@ -6435,6 +6451,70 @@ const _hanseOpenW = hanseOpen;
 hanseOpen = () => { try{ shipsAge(); }catch(_){} return _hanseOpenW(); };
 shipsAge();
 
+// ---------- Puls vom Rudergerät ein/aus ----------
+Object.assign(hrCfg, load('ruderHrCfg', {}));
+(() => {
+  const note = () => $('hrDevNote').textContent = hrCfg.dev
+    ? 'Ist deine Pulsuhr in der Nähe und sendet ihren Puls, koppelt sich das Rudergerät selbst damit und schickt den Puls an die App weiter. Ausschalten, wenn du das nicht willst.'
+    : 'Aus: Die App ignoriert den Puls, den das Rudergerät mitschickt. Puls gibt es dann nur noch über „Pulsmesser verbinden“.';
+  $('hrDevOn').checked = hrCfg.dev; note();
+  $('hrDevOn').onchange = () => { hrCfg.dev = $('hrDevOn').checked; store('ruderHrCfg', hrCfg); if (!hrCfg.dev) s.hr = null; note(); };
+})();
+
+// ---------- Pulsuhr automatisch verbinden ----------
+// Chrome merkt sich Geräte, die du einmal gewählt hast (getDevices). Dann verbindet die App die Uhr ohne Rückfrage,
+// sobald sie ihren Puls sendet (Garmin: Aktivität „Virtual Run“ läuft). Kann der Browser das nicht, erscheint
+// unten ein Knopf „❤️ Puls“: ein Tipp genügt.
+let hrAutoState = '';
+try{ connNote('Pulsuhr automatisch: Browser ' + (navigator.bluetooth && navigator.bluetooth.getDevices ? 'kann gemerkte Geräte verbinden' : 'kann das nicht, Tipp auf ❤️ nötig')); }catch(_){}
+function hrUi(){
+  const on = hrCfg.auto && hrCfg.id, need = on && !hrWanted && !hrPaused && hrAutoState === 'tap';
+  $('hrQuick').hidden = !need;
+  $('hrAutoOn').checked = !!hrCfg.auto;
+  $('hrAutoNote').textContent = !hrCfg.id
+    ? 'Verbinde deine Uhr einmal mit „Pulsmesser verbinden“. Danach verbindet die App sie bei jedem Training von selbst, sobald die Uhr ihren Puls sendet (Garmin: „Virtual Run“ starten).'
+    : hrCfg.auto
+      ? 'Gemerkt: ' + (hrCfg.name || 'deine Pulsuhr') + '. ' + (hrAutoState === 'tap' ? 'Dein Browser erlaubt kein Verbinden ohne Tipp. Tippe beim Rudern unten auf „❤️ Puls“.' : 'Die App verbindet sie automatisch, sobald sie ihren Puls sendet.')
+      : 'Aus: Die Uhr wird nur verbunden, wenn du auf „Pulsmesser verbinden“ tippst.';
+}
+async function hrAuto(){
+  if (!hrCfg.auto || !hrCfg.id || hrWanted || hrPaused || hrBusy || document.visibilityState !== 'visible') return hrUi();
+  if (!navigator.bluetooth || !navigator.bluetooth.getDevices){ hrAutoState = 'tap'; return hrUi(); }
+  hrBusy = true;
+  try{
+    const list = await navigator.bluetooth.getDevices();
+    const d = list.find(x => x.id === hrCfg.id) || list.find(x => hrCfg.name && x.name === hrCfg.name);
+    if (!d){ hrAutoState = 'tap'; return; }
+    hrAutoState = 'auto';
+    if (hrDevice !== d) d.addEventListener('gattserverdisconnected', hrLost);
+    hrDevice = d;
+    await Promise.race([hrOpen(), sleep(8000).then(() => { throw new Error('keine Antwort'); })]);
+    hrWanted = true;
+    $('hrBtn').textContent = 'Pulsmesser trennen';
+    $('hrStatus').textContent = (d.name || 'Pulsmesser') + ': warte auf Puls …';
+    try{ connNote('Pulsuhr automatisch verbunden: ' + (d.name || 'ohne Namen')); }catch(_){}
+    msg('❤️ ' + (d.name || 'Pulsuhr') + ' verbunden.');
+  }catch(_){ try{ hrDevice && hrDevice.gatt.disconnect(); }catch(__){} }   // Uhr sendet gerade nicht: später nochmal
+  finally{ hrBusy = false; hrUi(); }
+}
+$('hrQuick').onclick = async () => {
+  if (!navigator.bluetooth) return;
+  try{
+    const d = await navigator.bluetooth.requestDevice(hrCfg.name ? {filters: [{name: hrCfg.name}, {services: ['heart_rate']}], optionalServices: ['heart_rate']} : {filters: [{services: ['heart_rate']}]});
+    if (hrDevice !== d) d.addEventListener('gattserverdisconnected', hrLost);
+    hrDevice = d; await hrOpen(); hrWanted = true; hrPaused = false;
+    hrCfg.id = d.id; hrCfg.name = d.name || hrCfg.name; store('ruderHrCfg', hrCfg);
+    $('hrBtn').textContent = 'Pulsmesser trennen'; $('hrStatus').textContent = (d.name || 'Pulsmesser') + ': warte auf Puls …';
+    msg('❤️ ' + (d.name || 'Pulsuhr') + ' verbunden.');
+  }catch(e){ if (e.name !== 'NotFoundError') msg('Pulsuhr antwortet nicht. Läuft auf der Uhr „Virtual Run“?', true); }
+  hrUi();
+};
+$('hrAutoOn').onchange = () => { hrCfg.auto = $('hrAutoOn').checked; hrPaused = false; store('ruderHrCfg', hrCfg); hrUi(); hrAuto(); };
+setInterval(hrAuto, 12000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') hrAuto(); });
+$('connectBtn').addEventListener('click', () => setTimeout(hrAuto, 4000));
+hrUi(); setTimeout(hrAuto, 1500);
+
 // =====================================================================
 // Neue Ordnung: Leiste unten (Rudern, Training, Logbuch, Erfolge), Einstellungen oben rechts
 // =====================================================================
@@ -6535,6 +6615,96 @@ shipsAge();
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && (!$('trainSheet').hidden || !$('logSheet').hidden)) showView('row'); });
   markNav();
 })();
+
+// =====================================================================
+// Kais Trainingslog: nach jeder gespeicherten Einheit automatisch an Google Sheets senden
+// (über ein kleines Apps-Script im Sheet, siehe Anleitung in den Einstellungen)
+// =====================================================================
+(() => {
+  const cfg = Object.assign({on: false, url: ''}, load('ruderKai', {}));
+  let queue = load('ruderKaiQueue', []), sending = false;
+  const saveCfg = () => store('ruderKai', cfg), saveQ = () => store('ruderKaiQueue', queue);
+  const validUrl = u => /^https:\/\/script\.google(usercontent)?\.com\/.+/.test(u || '');
+  // Einstellungsgruppe
+  const g = document.createElement('details'); g.className = 'tCard setGroup';
+  g.innerHTML = '<summary><span class="tT"><b>Kais Trainingslog</b><span class="tS">Einheiten automatisch an Google Sheets senden</span></span><span class="tA" aria-hidden="true">›</span></summary>' +
+    '<div class="tBody"><section style="gap:10px">' +
+    '<label class="toggle" for="kaiOn"><input type="checkbox" id="kaiOn"><span>Nach jeder Einheit an Kais Log senden</span></label>' +
+    '<label class="field" for="kaiUrl"><span>Web-App-Adresse aus Google Apps Script</span><input id="kaiUrl" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec"></label>' +
+    '<div class="row"><button type="button" id="kaiTest">Test senden</button><button type="button" id="kaiResend">Letzte Einheit nochmal senden</button></div>' +
+    '<p class="note left" id="kaiStatus" aria-live="polite"></p>' +
+    '<details class="howTo"><summary>Einrichten (einmalig, am Computer)</summary><ol class="note left" style="margin:6px 0 0;padding-left:20px;display:flex;flex-direction:column;gap:4px">' +
+    '<li>Öffne das Sheet „Calisthenics Trainingslog (Kai)“ und wähle <b>Erweiterungen → Apps Script</b>.</li>' +
+    '<li>Lösche den vorhandenen Code und füge den Inhalt der Datei <b>Kai-Ruderlog.gs</b> ein. Speichern.</li>' +
+    '<li><b>Bereitstellen → Neue Bereitstellung</b> → Typ „Web-App“. Ausführen als: <b>Ich</b>. Zugriff: <b>Jeder</b>. Bereitstellen und den Zugriff erlauben.</li>' +
+    '<li>Die angezeigte <b>Web-App-URL</b> (endet auf /exec) kopieren und oben einfügen. Dann „Test senden“.</li>' +
+    '</ol><p class="note left" style="margin:6px 0 0">Jede Einheit landet im Blatt „Rudern“ mit allen Werten und als eine Zeile im Blatt „Log“, damit Kai sie sieht. Die Adresse ist dein Schlüssel: Gib sie nicht weiter.</p></details>' +
+    '</section></div>';
+  const list = document.querySelector('#sheet .setGroups');
+  const before = [...list.children].find(x => /Daten sichern/.test(x.textContent));
+  list.insertBefore(g, before || null);
+  const status = (t, bad) => { $('kaiStatus').textContent = t; $('kaiStatus').style.color = bad ? 'var(--warn)' : ''; };
+  const ui = () => {
+    $('kaiOn').checked = cfg.on; $('kaiUrl').value = cfg.url;
+    if (!cfg.url) status('Noch keine Adresse eingetragen. Folge der Anleitung unten.');
+    else if (!validUrl(cfg.url)) status('Die Adresse sieht nicht nach einer Apps-Script-Web-App aus (https://script.google.com/…/exec).', true);
+    else status((cfg.on ? 'An. ' : 'Aus. ') + (queue.length ? queue.length + (queue.length === 1 ? ' Einheit wartet' : ' Einheiten warten') + ' auf den Versand.' : cfg.last ? 'Zuletzt gesendet: ' + cfg.last + '.' : 'Bereit.'));
+  };
+  $('kaiOn').onchange = () => { cfg.on = $('kaiOn').checked; saveCfg(); ui(); flush(); };
+  $('kaiUrl').onchange = () => { cfg.url = $('kaiUrl').value.trim(); saveCfg(); ui(); };
+
+  const pad = n => String(n).padStart(2, '0');
+  function payload(x){
+    const d = new Date(x.start), mood = x.mood && typeof moodOf === 'function' ? moodOf(x.mood) : null;
+    const modus = [x.race && (x.race.win === 1 ? 'Geisterrennen gewonnen' : x.race.win === 0 ? 'Geisterrennen verloren' : 'Geisterrennen'),
+      x.boss && 'Boss-Kampf' + (x.boss.won ? ' gewonnen' : ''), x.mission && 'Kaperfahrt' + (x.missionRes ? ' (' + x.missionRes.h + '/' + x.missionRes.n + ' Phasen)' : ''),
+      x.tact && 'Taktgefühl'].filter(Boolean).join(', ');
+    return {source: 'Wellenschlag', id: x.id, datum: pad(d.getDate()) + '.' + pad(d.getMonth() + 1) + '.' + d.getFullYear(), uhrzeit: pad(d.getHours()) + ':' + pad(d.getMinutes()),
+      dauer: fmtTime(x.secs), dauer_s: x.secs, distanz_m: x.dist, pace500: x.dist >= 10 ? fmtPace(x.secs / x.dist * 500) : '', watt: x.watt || '',
+      schlaege: x.strokes || 0, spm: x.secs >= 60 && x.strokes ? Math.round(x.strokes / x.secs * 60) : '', kcal: x.kcal || 0,
+      puls_avg: x.pulse ? x.pulse.avg : '', puls_max: x.pulse ? x.pulse.max : '', modus, stimmung: mood ? mood[1] : '', notiz: x.note || ''};
+  }
+  async function post(body){
+    // text/plain + no-cors: so nimmt Apps Script die Daten ohne Vorabfrage an. Die Antwort ist dann nicht lesbar.
+    await fetch(cfg.url, {method: 'POST', mode: 'no-cors', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify(body)});
+  }
+  async function flush(){
+    if (sending || !cfg.on || !validUrl(cfg.url) || !queue.length || !navigator.onLine) return;
+    sending = true;
+    try{
+      while (queue.length){
+        const x = logbook.find(h => h.id === queue[0]);
+        if (x) await post(payload(x));
+        queue.shift(); saveQ();
+        cfg.last = new Date().toLocaleString('de-CH', {day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit'}); saveCfg();
+        try{ connNote('Kais Log: Einheit gesendet'); }catch(_){}
+      }
+    }catch(e){ status('Senden gerade nicht möglich (' + e.message + '). Die App versucht es später nochmal.', true); sending = false; return; }
+    sending = false; ui();
+  }
+  // Nach dem Speichern vormerken, beim Schließen des Dialogs senden (dann sind Stimmung und Notiz dabei)
+  $('saveBtn').addEventListener('click', () => { const x = logbook[logbook.length - 1]; if (cfg.on && x && !queue.includes(x.id)){ queue.push(x.id); saveQ(); } });
+  $('saveDone').addEventListener('click', () => setTimeout(flush, 300));
+  $('saveModal').addEventListener('click', e => { if (e.target.closest('#shareBtn2')) return; if ($('saveModal').hidden) setTimeout(flush, 300); });
+  $('kaiTest').onclick = async () => {
+    if (!validUrl(cfg.url)){ ui(); return; }
+    try{ await post({source: 'Wellenschlag', test: true}); status('Test verschickt. Im Sheet sollte jetzt das Blatt „Rudern“ mit Spaltenköpfen stehen. Ist es da, klappt die Verbindung.'); }
+    catch(e){ status('Test fehlgeschlagen: ' + e.message, true); }
+  };
+  $('kaiResend').onclick = () => {
+    const x = logbook.slice().sort((a, b) => (a.start || 0) - (b.start || 0)).pop();
+    if (!x){ status('Noch keine gespeicherte Einheit.', true); return; }
+    if (!queue.includes(x.id)) queue.push(x.id); saveQ();
+    const was = cfg.on; cfg.on = true; flush().then(() => { cfg.on = was; saveCfg(); ui(); });
+    status('Sende die Einheit vom ' + payload(x).datum + ' … (doppelte Einträge verhindert das Sheet)');
+  };
+  addEventListener('online', flush);
+  setInterval(flush, 60000);
+  ui(); setTimeout(flush, 3000);
+})();
+// Durchschnittsleistung mitspeichern (für Kais Log)
+const _extraSnapK = extraSnap;
+extraSnap = () => { const o = _extraSnapK(); if (s.activeMs >= 30000 && s.energyJ) o.watt = Math.round(s.energyJ / (s.activeMs / 1000)); return o; };
 
 checkBadges();
 </script>

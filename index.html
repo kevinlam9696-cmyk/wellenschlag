@@ -1437,7 +1437,7 @@ function goalValues(secs, realDist, shownDist){
   if (goal.type === 'd'){
     if (!s.goalDone && realDist >= goal.value){
       const over = v ? (realDist - goal.value) / v : 0;               // Zielzeit auf den Meter genau zurückrechnen
-      s.goalDone = {time: secs - over};
+      s.goalDone = {time: secs - over}; fanfare(); celebrate();
     }
     const bar = shownDist / goal.value;
     if (s.goalDone) return {
@@ -1447,7 +1447,7 @@ function goalValues(secs, realDist, shownDist){
       goal:   {label: 'Voraussichtliche Zeit', text: v ? fmtTime(secs + (goal.value - realDist) / v) : '–', sub},
       remain: {text: fmtDist(Math.max(0, goal.value - shownDist)), unit: 'm', sub, bar}};
   }
-  if (!s.goalDone && secs >= goal.value) s.goalDone = {dist: realDist};
+  if (!s.goalDone && secs >= goal.value){ s.goalDone = {dist: realDist}; fanfare(); celebrate(); }
   const bar = secs / goal.value;
   if (s.goalDone) return {
     goal:   {label: 'Ziel erreicht mit', text: fmtDist(s.goalDone.dist), unit: 'm', sub, done: true},
@@ -1852,7 +1852,7 @@ function onRowerData(e){
 // Jeder Bluetooth-Schritt bekommt eine Frist. Ohne sie bleibt die App für immer bei „Verbinde …“ hängen,
 // wenn das Gerät nicht antwortet (z. B. weil schon eine Uhr oder eine andere App damit verbunden ist).
 let gattStep = '';
-const APP_VERSION = '02.12.2026';
+const APP_VERSION = '03.12.2026';
 // Verbindungsablauf wird immer mitgeschrieben (auch ohne eingeschaltetes Protokoll), damit man sieht, wo es hängt
 const connLog = [];
 function connNote(text){
@@ -3578,7 +3578,7 @@ function missionStep(){
     A.done = true;
     const n = st.hardTotal, h = A.res.filter(r => r.ok).length;
     s.missionDone = A.id; s.missionRes = {h, n, base: Math.round(A.base || 0)};
-    if (h / n >= MISSION_PASS){ fanfare(); buzz([120, 80, 120]); msg((h === n ? 'Volle Ladung! Alle ' + n + ' Phasen erobert.' : h + ' von ' + n + ' Phasen erobert, Fahrt geschafft!') + ' Beende und speichere die Einheit, um die Beute einzustreichen.'); }
+    if (h / n >= MISSION_PASS){ fanfare(); celebrate(); buzz([120, 80, 120]); msg((h === n ? 'Volle Ladung! Alle ' + n + ' Phasen erobert.' : h + ' von ' + n + ' Phasen erobert, Fahrt geschafft!') + ' Beende und speichere die Einheit, um die Beute einzustreichen.'); }
     else { failSound(); msg('Nur ' + h + ' von ' + n + ' Phasen erobert. Ein Teil der Beute gehört trotzdem dir: speichern nicht vergessen.'); }
   }
   renderMissionBar(st);
@@ -4443,7 +4443,7 @@ function bossStep(){
       msg(theB(B, true) + ' ' + B.atkTxt + '! Gleich 30 Sekunden Vollgas.');
     } else if (A.hp <= 0){
       A.phase = 'won'; s.boss = {id: A.id, won: true, blocked: A.blocked, moon: !!A.moon};
-      fanfare(); buzz([150, 80, 150, 80, 300]);
+      fanfare(); celebrate(); buzz([150, 80, 150, 80, 300]);
       msg(theB(B, true) + ' ist besiegt! Beende und speichere die Einheit, um die Beute einzustreichen.');
     }
   } else if (A.phase === 'warn'){
@@ -6067,6 +6067,29 @@ function confetti(){
     if (t - t0 < 9000) requestAnimationFrame(step); else g.clearRect(0, 0, W, H);
   };
   if (!matchMedia('(prefers-reduced-motion: reduce)').matches) requestAnimationFrame(step);
+}
+// Konfetti über die ganze App, für Trainingsziel, besiegtes Monster und beendete Kaperfahrt
+function celebrate(){
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const c = document.createElement('canvas');
+  c.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:9999';
+  document.body.appendChild(c);
+  const dpr = Math.min(2, devicePixelRatio || 1), W = innerWidth, H = innerHeight, g = c.getContext('2d');
+  c.width = W * dpr; c.height = H * dpr; g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const cols = ['#f2b24c', '#3fc4c9', '#5be3a0', '#ff8a7a', '#b9a8ff', '#ffffff'];
+  const P = Array.from({length: 160}, () => ({x: Math.random() * W, y: -20 - Math.random() * H * 0.6, vx: (Math.random() - 0.5) * 60, vy: 80 + Math.random() * 120,
+    r: Math.random() * TAU, vr: (Math.random() - 0.5) * 8, w: 6 + Math.random() * 6, h: 3 + Math.random() * 4, c: cols[Math.floor(Math.random() * cols.length)]}));
+  const t0 = performance.now(); let last = t0;
+  const step = () => {
+    const t = performance.now(), dt = Math.min(0.05, (t - last) / 1000); last = t;
+    g.clearRect(0, 0, W, H);
+    P.forEach(p => {
+      p.vy += 30 * dt; p.x += (p.vx + Math.sin(t / 400 + p.r) * 25) * dt; p.y += p.vy * dt; p.r += p.vr * dt;
+      g.save(); g.translate(p.x, p.y); g.rotate(p.r); g.fillStyle = p.c; g.fillRect(-p.w / 2, -p.h / 2, p.w, p.h * Math.abs(Math.cos(p.r * 1.7))); g.restore();
+    });
+    if (t - t0 < 4500 && c.isConnected) requestAnimationFrame(step); else c.remove();
+  };
+  requestAnimationFrame(step);
 }
 function showRaceWin(R){
   const O = oppOf();
